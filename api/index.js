@@ -8,7 +8,7 @@ let lastFetchTime = 0;
 
 const manifest = {
   id: "com.sxizor.letterboxd.watchlist",
-  version: "1.0.1",
+  version: "1.0.2",
   name: "Letterboxd Watchlist",
   description: "Syncs your public Letterboxd watchlist directly onto your Stremio home screen",
   resources: ["catalog"],
@@ -52,34 +52,73 @@ async function resolveImdbMeta(title, year) {
   }
 }
 
+async function fetchWatchlistHtml(pageUrl) {
+  try {
+    const proxyRes = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(pageUrl)}`);
+    if (proxyRes.ok) {
+      const text = await proxyRes.text();
+      if (text.includes("data-film-slug")) return text;
+    }
+  } catch {}
+
+  try {
+    const proxyRes2 = await fetch(`https://corsproxy.io/?${encodeURIComponent(pageUrl)}`);
+    if (proxyRes2.ok) {
+      const text = await proxyRes2.text();
+      if (text.includes("data-film-slug")) return text;
+    }
+  } catch {}
+
+  return "";
+}
+
 async function fetchLetterboxdWatchlist() {
   if (cachedMetas.length > 0 && Date.now() - lastFetchTime < CACHE_TTL_MS) {
     return cachedMetas;
   }
 
   const films = [];
-  const seen = new Set();
+  const seenSlugs = new Set();
 
-  const rssRes = await fetch(`https://letterboxd.com/${LETTERBOXD_USER}/watchlist/rss/`, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; StremioAddon/1.0)" }
-  });
+  for (let page = 1; page <= 3; page++) {
+    const targetUrl =
+      page === 1
+        ? `https://letterboxd.com/${LETTERBOXD_USER}/watchlist/`
+        : `https://letterboxd.com/${LETTERBOXD_USER}/watchlist/page/${page}/`;
 
-  if (rssRes.ok) {
-    const xml = await rssRes.text();
-    const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
-    for (const item of items) {
-      const titleMatch =
-        item.match(/<letterboxd:filmTitle><!\[CDATA\[([\s\S]*?)\]\]><\/letterboxd:filmTitle>/) ||
-        item.match(/<letterboxd:filmTitle>([^<]+)<\/letterboxd:filmTitle>/);
-      const yearMatch = item.match(/<letterboxd:filmYear>(\d{4})<\/letterboxd:filmYear>/);
-      if (!titleMatch) continue;
+    const html = await fetchWatchlistHtml(targetUrl);
+    if (!html) break;
 
-      const title = titleMatch[1].trim();
+    const posterBlocks = html.match(/<[^>]+data-film-slug="[^"]+"[^>]*>/g) || [];
+    if (posterBlocks.length === 0) break;
+
+    for (const tag of posterBlocks) {
+      const slugMatch = tag.match(/data-film-slug="([^"]+)"/);
+      const nameMatch =
+        tag.match(/data-film-name="([^"]+)"/) ||
+        tag.match(/alt="([^"]+)"/);
+
+      if (!slugMatch) continue;
+      const slug = slugMatch[1];
+      if (seenSlugs.has(slug)) continue;
+      seenSlugs.add(slug);
+
+      const rawTitle = nameMatch
+        ? nameMatch[1]
+            .replace(/&amp;/g, "&")
+            .replace(/&#039;/g, "'")
+            .replace(/&quot;/g, '"')
+            .trim()
+        : slug
+            .replace(/-\d{4}$/, "")
+            .split("-")
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ");
+
+      const yearMatch = slug.match(/-(\d{4})$/);
       const year = yearMatch ? yearMatch[1] : null;
-      const key = `${title}-${year}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      films.push({ title, year });
+
+      films.push({ title: rawTitle, year });
     }
   }
 
@@ -110,3 +149,4 @@ module.exports = (req, res) => {
     res.end("Not Found");
   });
 };
+                 
